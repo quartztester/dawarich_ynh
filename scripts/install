@@ -76,6 +76,31 @@ pushd "$install_dir"
 
     ynh_hide_warnings ynh_exec_as_app env SECRET_KEY_BASE=$secret_key_base RAILS_ENV=production DATABASE_HOST=localhost DATABASE_USERNAME=$db_user DATABASE_PASSWORD=$db_pwd DATABASE_NAME=$db_name bundle exec rails db:migrate
     ynh_hide_warnings ynh_exec_as_app env SECRET_KEY_BASE=$secret_key_base RAILS_ENV=production DATABASE_HOST=localhost DATABASE_USERNAME=$db_user DATABASE_PASSWORD=$db_pwd DATABASE_NAME=$db_name bundle exec rake data:migrate
+    # PostGIS 3.3 (Debian 12) rejects the plain Polygon country geometries
+    # that db:seed inserts into the typed MultiPolygon countries.geom column;
+    # PostGIS >= 3.5 promotes them silently. rgeo loads without GEOS support
+    # here, so db:seed cannot promote the geometries itself. Pre-seed the
+    # table from the bundled file with an explicit ST_Multi (same approach
+    # upstream LoadRegions uses) so db:seed's Country.none? guard skips it.
+    gunzip -c "$install_dir/lib/assets/countries.geojson.gz" > /tmp/dawarich_countries.geojson
+    chmod 644 /tmp/dawarich_countries.geojson
+    ynh_psql_db_shell <<'PSQL'
+    CREATE TEMP TABLE _dawarich_countries_geojson(line text);
+    COPY _dawarich_countries_geojson FROM PROGRAM 'cat /tmp/dawarich_countries.geojson';
+    INSERT INTO countries (name, iso_a2, iso_a3, geom, created_at, updated_at)
+    SELECT f -> 'properties' ->> 'name',
+           f -> 'properties' ->> 'ISO3166-1-Alpha-2',
+           f -> 'properties' ->> 'ISO3166-1-Alpha-3',
+           ST_Multi(ST_SetSRID(ST_GeomFromGeoJSON(f ->> 'geometry'), 4326)),
+           NOW(), NOW()
+    FROM jsonb_array_elements(
+           (SELECT string_agg(line, E'\n')::jsonb -> 'features' FROM _dawarich_countries_geojson)
+         ) AS f
+    WHERE NOT EXISTS (SELECT 1 FROM countries);
+    DROP TABLE _dawarich_countries_geojson;
+PSQL
+    rm -f /tmp/dawarich_countries.geojson
+
     ynh_hide_warnings ynh_exec_as_app env SECRET_KEY_BASE=$secret_key_base RAILS_ENV=production DATABASE_HOST=localhost DATABASE_USERNAME=$db_user DATABASE_PASSWORD=$db_pwd DATABASE_NAME=$db_name bundle exec rails db:seed
     ynh_hide_warnings ynh_exec_as_app env SECRET_KEY_BASE=$secret_key_base RAILS_ENV=production DATABASE_HOST=localhost DATABASE_USERNAME=$db_user DATABASE_PASSWORD=$db_pwd DATABASE_NAME=$db_name bundle exec rake assets:precompile
 
